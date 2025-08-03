@@ -1,21 +1,206 @@
 import numpy as np
 from units import au
 import aux
+import matplotlib.pyplot as plt
+from aux import metric
 
 
 class plane_wave_parameters:
     """Parameters for a field."""
 
-    def __init__(self, omega=0.057, tau=2.0, Nt=0, Nc=0, theta_n=0.0, phi_n=0.0):
+    def __init__(
+        self,
+        omega=0.057,
+        tau=2.0,
+        Nt=0,
+        Nc=0,
+        theta_n=0.0,
+        phi_n=0.0,
+        zeta_x=1.0 + 1.0j,
+        zeta_y=0.0 + 0.0j,
+        xi=0.1,
+    ):
         self.omega = omega
-        self.tau = tau
+        self.tau = tau * 2 * np.pi
         self.T = 2 * np.pi / omega
         self.Nt = Nt if Nt > 0 else int(tau * 5)
         self.Nc = Nc
         self.wave_length = au.c * self.T
         self.theta_n = theta_n * np.pi
         self.phi_n = phi_n * np.pi
-        self.n = aux.unit_vector_from_spherical(theta_n, phi_n)
+        self.n = np.concatenate(([1.0], aux.unit_vector_from_spherical(theta_n, phi_n)))
+        self.k = self.omega / au.c * self.n
+        r = aux.rotation_from_z_to_n(self.n[1:])
+        t = np.sqrt(np.abs(zeta_x) ** 2 + np.abs(zeta_y) ** 2)
+        self.zeta_x = zeta_x / t
+        self.zeta_y = zeta_y / t
+        epsilon = r.apply(np.array([self.zeta_x, self.zeta_y, 0.0]))
+        self.epsilon = np.concatenate(([0.0], epsilon))
+        self.xi = xi
+        self.A_0 = self.xi * au.m_0 * au.c / au.e_0
 
     def __str__(self):
-        return f"field_parameters: \n\tomega={self.omega} \n\tT={self.T} \n\tlambda={self.wave_length} \n\ttau={self.tau} \n\tNt={self.Nt} \n\tNc={self.Nc}"
+        return (
+            f"plane wave field_parameters: \n\tomega={self.omega} \n\tT={self.T} \n\tlambda={self.wave_length} \n\ttau={self.tau} \n\tNt={self.Nt} \n\tNc={self.Nc}\n\tn=({self.n[0]:.3f}, {self.n[1]:.3f}, {self.n[2]:.3f}, {self.n[3]:.3f})\n\tepsilon=("
+            + aux.format_complex_signed(self.epsilon[0], precision=3)
+            + ", "
+            + aux.format_complex_signed(self.epsilon[1], precision=3)
+            + ", "
+            + aux.format_complex_signed(self.epsilon[2], precision=3)
+            + ", "
+            + aux.format_complex_signed(self.epsilon[3], precision=3)
+            + ")"
+            + f"\n\txi={self.xi}"
+        )
+
+
+class plane_wave_field(plane_wave_parameters):
+    """Field of a plane wave."""
+
+    def __init__(
+        self,
+        xi=0.1,
+        omega=0.057,
+        tau=2.0,
+        Nt=0,
+        Nc=0,
+        theta_n=0.0,
+        phi_n=0.0,
+        zeta_x=1.0 + 1.0j,
+        zeta_y=0.0 + 0.0j,
+    ):
+        super().__init__(
+            omega=omega,
+            tau=tau,
+            Nt=Nt,
+            Nc=Nc,
+            theta_n=theta_n,
+            phi_n=phi_n,
+            zeta_x=zeta_x,
+            zeta_y=zeta_y,
+            xi=xi,
+        )
+        self.list_of_functions = {"env":self.env, "d_env":self.d_env_dphi, "A":self.A, "F_exact":self.F_exact, "F_num":self.F_num}
+
+    def __str__(self):
+        return f"{super().__str__()}"
+
+
+
+    def env(self, phi):
+        # Handle scalar input
+        if phi < 0:
+            return np.exp(-(phi**2) / self.tau**2)
+        elif phi < 2 * np.pi * self.Nc:
+            return 1.0
+        else:
+            return np.exp(-((phi - 2 * np.pi * self.Nc) ** 2) / self.tau**2)
+
+    def d_env_dphi(self, phi):
+        # Handle scalar input
+        if phi < 0:
+            return -2 * phi / self.tau**2 * np.exp(-(phi**2) / self.tau**2)
+        elif phi < 2 * np.pi * self.Nc:
+            return 0.0
+        else:
+            return -2 * (phi - 2 * np.pi * self.Nc) / self.tau**2 * np.exp(
+                -((phi - 2 * np.pi * self.Nc) ** 2) / self.tau**2
+            )
+
+    def A(self, x):
+        phi = np.dot(self.k, x * aux.metric)
+        env_val = self.env(phi)
+        exp_val = np.exp(1.0j * phi)
+        return self.A_0 * env_val * np.real(self.epsilon * exp_val)
+
+
+    def F_exact(self, x):
+        """
+        Computes the Faraday tensor F_{mu nu} at point x using the exact formula.
+
+        Parameters:
+            x  : 4-vector (numpy array with shape (4,))
+
+        Returns:
+            F : 4x4 antisymmetric matrix (numpy array)
+        """
+        phi = np.dot(self.k, x * aux.metric)
+        env_val = self.env(phi)
+        d_env_val = self.d_env_dphi(phi)
+        exp_val = np.exp(1.0j * phi)
+        return self.A_0 * np.real((d_env_val + 1.0j * env_val) *  exp_val * (np.outer(self.k, self.epsilon) - np.outer(self.epsilon, self.k)))
+
+    def F_num(self, x, dx=1e-4):
+        """
+        Computes the Faraday tensor F_{mu nu} at point x using central finite differences.
+
+        Parameters:
+            x  : 4-vector (numpy array with shape (4,))
+            dx : spacing for finite differences
+
+        Returns:
+            F : 4x4 antisymmetric matrix (numpy array)
+        """
+        F = np.zeros((4, 4))
+
+        # Loop over mu, nu
+        for mu in range(4):
+            # x + dx_mu
+            x_fwd = x.copy()
+            x_fwd[mu] += dx
+            A_fwd = self.A(x_fwd)
+
+            # x - dx_mu
+            x_bwd = x.copy()
+            x_bwd[mu] -= dx
+            A_bwd = self.A(x_bwd)
+
+            # ∂_mu A_nu ≈ (A_nu(x + dx_mu) - A_nu(x - dx_mu)) / (2*dx)
+            dA_dmu = (A_fwd - A_bwd) / (2 * dx)
+
+            for nu in range(4):
+                F[mu, nu] = dA_dmu[nu] * metric[mu]
+
+        # Antisymmetrize: F^{mu nu} = ∂^mu A^nu - ∂^nu A^mu
+        # use metric[mu] to compute the contravariant derivative
+        F = F - F.T
+        return F
+
+
+
+    def plot_1D(self, function_name = "A", index = (0,)):
+        if function_name in ["env", "d_env"]:
+            phi_min = -2 * np.pi * self.Nt
+            phi_max = 2 * np.pi * (self.Nc + self.Nt)
+            phi = np.linspace(phi_min, phi_max, 20 * (2 * self.Nt + self.Nc))
+            plot_array = np.zeros(len(phi))
+            for i, phi_val in enumerate(phi):
+                plot_array[i] = self.list_of_functions[function_name](phi_val)
+            plt.plot(phi, plot_array)
+            plt.xlabel(r"$\phi$")
+            plt.ylabel(function_name)
+            plt.title(function_name)
+            plt.show()
+            return
+        else:
+            t_min = -self.Nt * self.T
+            t_max = (self.Nc + self.Nt) * self.T
+            t = np.linspace(t_min, t_max, 20 * (2 * self.Nt + self.Nc))
+            plot_array = np.zeros(len(t))
+            for i, t_val in enumerate(t):
+                x_val = np.array([au.c * t_val, 0.0, 0.0, 0.0])
+                plot_array[i] = self.list_of_functions[function_name](x_val)[*index]
+            plt.plot(t / self.T, plot_array)
+            plt.xlabel("Time / T")
+            plt.ylabel(function_name + "[" + ", ".join(map(str, index)) + "]")
+            plt.title(function_name + "[" + ", ".join(map(str, index)) + "]")
+            plt.show()
+            return
+
+
+
+
+
+
+
+    
