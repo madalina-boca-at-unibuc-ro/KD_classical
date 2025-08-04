@@ -2,29 +2,30 @@
 import sys
 import os
 import numpy as np
+import matplotlib.pyplot as plt
 
+import timeit
 sys.path.insert(0, os.path.abspath("src"))
 
-from src.units import au
+from src.particles import Particle, Particle_parameters, simulate_ensemble
 import src.fields as fields
-import src.aux as aux
-from src.aux import metric
+from src.units import au
+import numpy as np
+
+field = fields.plane_wave_field(xi=0.1, Nc=0)
+parameters = Particle_parameters(R0=1.0, t0=-field.Nt * field.T, theta0=0.0, phi0=0.0)
+
+particles =[]
+for i in range(10):
+    particles.append(Particle(parameters))
+
+t = timeit.timeit(lambda: simulate_ensemble(particles, field=field), number=1)
+print(f"Time taken: {t} seconds")
+
+# Print final state
 
 
-def main():
-    pw = fields.plane_wave_field(
-        theta_n=0.2, phi_n=0.3, zeta_x=1.0 + 1.0j, zeta_y=0.0 + 0.0j, xi=0.1, Nc=0
-    )
-    print(pw)
-
-
-
-
-    pw.plot_1D(function_name="F_exact", index=(1,2))
-
-
-
-if __name__ == "__main__":
-    main()
-
+for particle in particles:
+    plt.plot(particle.history[:, 0], particle.history[:, 6])
+plt.show()
 
