@@ -38,6 +38,11 @@ class plane_wave_parameters:
         self.epsilon = np.concatenate(([0.0], epsilon))
         self.xi = xi
         self.A_0 = self.xi * au.m_0 * au.c / au.e_0
+        self.f_matrix_structure = np.outer(self.k, self.epsilon) - np.outer(
+            self.epsilon, self.k
+        )
+        # replace tau by tau**2
+        self.tau = self.tau**2
 
     def __str__(self):
         return (
@@ -80,39 +85,44 @@ class plane_wave_field(plane_wave_parameters):
             zeta_y=zeta_y,
             xi=xi,
         )
-        self.list_of_functions = {"env":self.env, "d_env":self.d_env_dphi, "A":self.A, "F_exact":self.F_exact, "F_num":self.F_num}
+        self.list_of_functions = {
+            "env": self.env,
+            "d_env": self.d_env_dphi,
+            "A": self.A,
+            "F_exact": self.F_exact,
+            "F_num": self.F_num,
+        }
 
     def __str__(self):
         return f"{super().__str__()}"
 
-
-
     def env(self, phi):
         # Handle scalar input
+        # tau is replaced by tau**2
         if phi < 0:
-            return np.exp(-(phi**2) / self.tau**2)
+            return np.exp(-(phi**2) / self.tau)
         elif phi < 2 * np.pi * self.Nc:
             return 1.0
         else:
-            return np.exp(-((phi - 2 * np.pi * self.Nc) ** 2) / self.tau**2)
+            return np.exp(-((phi - 2 * np.pi * self.Nc) ** 2) / self.tau)
 
     def d_env_dphi(self, phi):
         # Handle scalar input
+        # tau is replaced by tau**2
+
         if phi < 0:
-            return -2 * phi / self.tau**2 * np.exp(-(phi**2) / self.tau**2)
+            return -2 * phi / self.tau * np.exp(-(phi**2) / self.tau)
         elif phi < 2 * np.pi * self.Nc:
             return 0.0
         else:
-            return -2 * (phi - 2 * np.pi * self.Nc) / self.tau**2 * np.exp(
-                -((phi - 2 * np.pi * self.Nc) ** 2) / self.tau**2
-            )
+            phi_ret = phi - 2 * np.pi * self.Nc
+            return -2 * phi_ret / self.tau * np.exp(-(phi_ret**2) / self.tau)
 
     def A(self, x):
         phi = np.dot(self.k, x * aux.metric)
         env_val = self.env(phi)
         exp_val = np.exp(1.0j * phi)
         return self.A_0 * env_val * np.real(self.epsilon * exp_val)
-
 
     def F_exact(self, x):
         """
@@ -127,8 +137,15 @@ class plane_wave_field(plane_wave_parameters):
         phi = np.dot(self.k, x * aux.metric)
         env_val = self.env(phi)
         d_env_val = self.d_env_dphi(phi)
+
+        # Precompute the complex exponential once
         exp_val = np.exp(1.0j * phi)
-        return self.A_0 * np.real((d_env_val + 1.0j * env_val) *  exp_val * (np.outer(self.k, self.epsilon) - np.outer(self.epsilon, self.k)))
+        complex_factor = (d_env_val + 1.0j * env_val) * exp_val
+
+        # Compute the antisymmetric tensor directly
+        F = self.A_0 * np.real(complex_factor * self.f_matrix_structure)
+
+        return F
 
     def F_num(self, x, dx=1e-4):
         """
@@ -166,9 +183,7 @@ class plane_wave_field(plane_wave_parameters):
         F = F - F.T
         return F
 
-
-
-    def plot_1D(self, function_name = "A", index = (0,)):
+    def plot_1D(self, function_name="A", index=(0,)):
         if function_name in ["env", "d_env"]:
             phi_min = -2 * np.pi * self.Nt
             phi_max = 2 * np.pi * (self.Nc + self.Nt)
@@ -196,11 +211,3 @@ class plane_wave_field(plane_wave_parameters):
             plt.title(function_name + "[" + ", ".join(map(str, index)) + "]")
             plt.show()
             return
-
-
-
-
-
-
-
-    

@@ -42,12 +42,9 @@ def lorentz_rhs(tau, y, field):
     x = y[:4]
     p = y[4:]
 
-    m = au.m_0
-    q = au.e_0
-
     F = field.F_exact(x)
-    dx_dtau = p / m
-    dp_dtau = np.array([q * np.sum(F[mu, :] * metric * dx_dtau) for mu in range(4)])
+    dx_dtau = p / au.m_0
+    dp_dtau = au.e_0 * np.dot(F, dx_dtau * metric)
 
     return np.concatenate((dx_dtau, dp_dtau))
 
@@ -84,20 +81,20 @@ class Particle:
             fun=lambda tau, y: lorentz_rhs(tau, y, field),
             t_span=(self.tau, self.tau + d_tau),
             y0=y0,
-            method="DOP853",  #  'DOP853' for better accuracy
-            rtol=1e-9,
-            atol=1e-9,
+            method="RK45",  #  'DOP853' for better accuracy
+            rtol=1e-6,
+            # atol=1e-6,
         )
 
-        self.x = sol.y[:4, -1].copy()
-        self.p = sol.y[4:, -1].copy()
+        self.x = sol.y[:4, -1]
+        self.p = sol.y[4:, -1]
         self.tau = self.tau + d_tau
 
     def run(self, field, t_max=None, dt=None):
         if t_max is None:
             t_max = (field.Nc + field.Nt) * field.T
         if dt is None:
-            dt = field.T / 20
+            dt = field.T / 10
 
         N = int((t_max - self.tau0) / dt)
         self.history = np.zeros((N, 9))
