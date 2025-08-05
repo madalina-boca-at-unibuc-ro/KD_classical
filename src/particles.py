@@ -1,8 +1,10 @@
 import numpy as np
 from units import au
-from aux import metric, four_dot, unit_vector_from_spherical, rotation_from_z_to_n
+from aux import metric, unit_vector_from_spherical, rotation_from_z_to_n, list_of_coordinates
 import fields
 from scipy.integrate import solve_ivp
+import tqdm
+import matplotlib.pyplot as plt
 
 
 def random_point_in_disk(R):
@@ -31,7 +33,7 @@ class Particle_parameters:
         self.phi0 = phi0 * np.pi
 
 
-def lorentz_rhs(tau, y, field):
+def lorentz_rhs(tau, y, fields_list: list[fields.plane_wave_field]):
     """
     Right-hand side of the Lorentz force equations for solve_ivp.
 
@@ -40,13 +42,15 @@ def lorentz_rhs(tau, y, field):
     field: an instance of plane_wave_field
     """
     x = y[:4]
-    p = y[4:]
+    u = y[4:]
 
-    F = field.F_exact(x)
-    dx_dtau = p / au.m_0
-    dp_dtau = au.e_0 * np.dot(F, dx_dtau * metric)
+    F = np.zeros((4, 4))
+    for field in fields_list:
+        F += field.F_exact(x)
+    dx_dtau = u
+    du_dtau = au.e_0 * np.dot(F, u * metric)
 
-    return np.concatenate((dx_dtau, dp_dtau))
+    return np.concatenate((dx_dtau, du_dtau))
 
 
 class Particle:
@@ -60,60 +64,78 @@ class Particle:
         R = rotation_from_z_to_n(n)
         r = R.apply(r)
         self.tau0 = parameters.t0
-        self.x0 = np.concatenate(([au.c * self.tau0], r))
-        self.p0 = np.array([au.m_0 * au.c, 0.0, 0.0, 0.0])
-        self.tau = self.tau0
-        self.x = self.x0.copy()
-        self.p = self.p0.copy()
-        self.history = None  # Optional: to store trajectory
-        self._history_index = 0
+        self.y = np.concatenate(
+            (
+                np.array([au.c * self.tau0]),
+                r,
+                np.array([au.m_0 * au.c, 0.0, 0.0, 0.0]),
+            )
+        )
 
-    def integrate_particle(self, d_tau, field: fields.plane_wave_field):
+    def integrate_particle(self, t_span, t_eval, fields_list: list[fields.plane_wave_field]):
         """
         Solves the equations of motion for one particle.
 
         Returns:
             sol: scipy OdeResult with trajectory and momenta
         """
-        y0 = np.concatenate((self.x, self.p))
 
         sol = solve_ivp(
-            fun=lambda tau, y: lorentz_rhs(tau, y, field),
-            t_span=(self.tau, self.tau + d_tau),
-            y0=y0,
+            fun=lambda tau, y: lorentz_rhs(tau, y, fields_list),
+            t_span=t_span,
+            y0=self.y,
             method="RK45",  #  'DOP853' for better accuracy
             rtol=1e-6,
+            t_eval=t_eval,
             # atol=1e-6,
         )
+        self.y = sol.y
 
-        self.x = sol.y[:4, -1]
-        self.p = sol.y[4:, -1]
-        self.tau = self.tau + d_tau
-
-    def run(self, field, t_max=None, dt=None):
-        if t_max is None:
+    def run(self, fields_list: list[fields.plane_wave_field], t_max="auto", NT="auto"):
+        field = fields_list[0]
+        if t_max == "auto":
             t_max = (field.Nc + field.Nt) * field.T
-        if dt is None:
-            dt = field.T / 10
+        if NT == "auto":
+            NT = 20
+            d_tau = field.T / NT
+        elif NT == 0:
+            d_tau = t_max - self.tau0
+        else:
+            d_tau = field.T / NT
 
-        N = int((t_max - self.tau0) / dt)
-        self.history = np.zeros((N, 9))
-        self._history_index = 1
-        self.history[0] = np.concatenate(([self.tau], self.x, self.p))
-        for _ in range(1, N):
-            self.integrate_particle(dt, field)
-            self.history[self._history_index] = np.concatenate(
-                ([self.tau], self.x, self.p)
-            )
-            self._history_index += 1
+        t_max += max([field.delay / (2 * np.pi) * field.T for field in fields_list])
+        N = int((t_max - self.tau0) / d_tau)
+        t_eval = np.linspace(self.tau0, t_max, N + 1, endpoint=True)
+        t_span = (self.tau0, t_max)
+        self.integrate_particle(t_span, t_eval, fields_list)
 
 
-def simulate_ensemble(particles: list[Particle], field, t_max=None, dt=None):
+def simulate_ensemble(particles: list[Particle], fields_list: list[fields.plane_wave_field], t_max="auto", NT="auto"):
     """
     Run simulation for all particles (currently serial).
     """
 
-    for p in particles:
-        p.run(field, t_max=t_max, dt=dt)
+    for p in tqdm.tqdm(particles, desc="Simulating ensemble"):
+        p.run(fields_list, t_max=t_max, NT=NT)
 
     return particles
+
+
+def plot_final_state(
+    particles: list[Particle],
+    coordinate: str = "px",
+    scale: float = 1.0,
+):
+    """
+    Plot the final state of the particles.
+    """
+    fig, ax = plt.subplots()
+    ax.set_xlabel(r"$x_0$ [$\lambda$]")
+    ax.set_ylabel(r"$y_0$ [$\lambda$]")
+    ax.set_aspect("equal")
+    x = np.array([particle.y[1, 0] / scale for particle in particles])
+    y = np.array([particle.y[2, 0] / scale for particle in particles])
+    z = np.array([particle.y[list_of_coordinates[coordinate], -1] for particle in particles])
+    sc = plt.scatter(x, y, c=z, cmap="bwr", marker=".", s=0.2)
+    plt.colorbar(sc, label=coordinate)
+    plt.show()

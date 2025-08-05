@@ -14,9 +14,7 @@ def unit_vector_from_spherical(theta, phi):
     theta: polar angle (from z-axis), in radians
     phi: azimuthal angle (from x-axis), in radians
     """
-    return np.array(
-        [np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)]
-    )
+    return np.array([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)])
 
 
 def format_complex_signed(z, precision=2):
@@ -42,3 +40,15 @@ def rotation_from_z_to_n(n):
     axis = np.cross(z, n)
     angle = np.arccos(np.clip(np.dot(z, n), -1.0, 1.0))
     return Rot.from_rotvec(angle * axis / np.linalg.norm(axis))
+
+
+list_of_coordinates = {
+    "t": 0,
+    "x": 1,
+    "y": 2,
+    "z": 3,
+    "E": 4,
+    "px": 5,
+    "py": 6,
+    "pz": 7,
+}

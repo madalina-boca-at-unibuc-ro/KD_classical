@@ -1,7 +1,9 @@
 import numpy as np
+from pandas.core.base import ensure_wrapped_if_datetimelike
 from units import au
 import aux
 import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
 from aux import metric
 
 
@@ -19,6 +21,7 @@ class plane_wave_parameters:
         zeta_x=1.0 + 1.0j,
         zeta_y=0.0 + 0.0j,
         xi=0.1,
+        delay=0.0,
     ):
         self.omega = omega
         self.tau = tau * 2 * np.pi
@@ -28,7 +31,7 @@ class plane_wave_parameters:
         self.wave_length = au.c * self.T
         self.theta_n = theta_n * np.pi
         self.phi_n = phi_n * np.pi
-        self.n = np.concatenate(([1.0], aux.unit_vector_from_spherical(theta_n, phi_n)))
+        self.n = np.concatenate(([1.0], aux.unit_vector_from_spherical(self.theta_n, self.phi_n)))
         self.k = self.omega / au.c * self.n
         r = aux.rotation_from_z_to_n(self.n[1:])
         t = np.sqrt(np.abs(zeta_x) ** 2 + np.abs(zeta_y) ** 2)
@@ -38,11 +41,10 @@ class plane_wave_parameters:
         self.epsilon = np.concatenate(([0.0], epsilon))
         self.xi = xi
         self.A_0 = self.xi * au.m_0 * au.c / au.e_0
-        self.f_matrix_structure = np.outer(self.k, self.epsilon) - np.outer(
-            self.epsilon, self.k
-        )
+        self.f_matrix_structure = np.outer(self.k, self.epsilon) - np.outer(self.epsilon, self.k)
         # replace tau by tau**2
         self.tau = self.tau**2
+        self.delay = delay * 2 * np.pi
 
     def __str__(self):
         return (
@@ -56,6 +58,7 @@ class plane_wave_parameters:
             + aux.format_complex_signed(self.epsilon[3], precision=3)
             + ")"
             + f"\n\txi={self.xi}"
+            + f"\n\tdelay={self.delay/(2 * np.pi)} [T]"
         )
 
 
@@ -73,6 +76,7 @@ class plane_wave_field(plane_wave_parameters):
         phi_n=0.0,
         zeta_x=1.0 + 1.0j,
         zeta_y=0.0 + 0.0j,
+        delay=0.0,
     ):
         super().__init__(
             omega=omega,
@@ -84,6 +88,7 @@ class plane_wave_field(plane_wave_parameters):
             zeta_x=zeta_x,
             zeta_y=zeta_y,
             xi=xi,
+            delay=delay,
         )
         self.list_of_functions = {
             "env": self.env,
@@ -99,6 +104,7 @@ class plane_wave_field(plane_wave_parameters):
     def env(self, phi):
         # Handle scalar input
         # tau is replaced by tau**2
+        phi = phi - self.delay
         if phi < 0:
             return np.exp(-(phi**2) / self.tau)
         elif phi < 2 * np.pi * self.Nc:
@@ -107,6 +113,7 @@ class plane_wave_field(plane_wave_parameters):
             return np.exp(-((phi - 2 * np.pi * self.Nc) ** 2) / self.tau)
 
     def d_env_dphi(self, phi):
+        phi = phi - self.delay
         # Handle scalar input
         # tau is replaced by tau**2
 
@@ -178,16 +185,16 @@ class plane_wave_field(plane_wave_parameters):
             for nu in range(4):
                 F[mu, nu] = dA_dmu[nu] * metric[mu]
 
-        # Antisymmetrize: F^{mu nu} = ∂^mu A^nu - ∂^nu A^mu
+        # Anti-symmetrize: F^{mu nu} = ∂^mu A^nu - ∂^nu A^mu
         # use metric[mu] to compute the contravariant derivative
         F = F - F.T
         return F
 
-    def plot_1D(self, function_name="A", index=(0,)):
+    def plot_1D(self, function_name="A", index=(1,)):
         if function_name in ["env", "d_env"]:
             phi_min = -2 * np.pi * self.Nt
-            phi_max = 2 * np.pi * (self.Nc + self.Nt)
-            phi = np.linspace(phi_min, phi_max, 20 * (2 * self.Nt + self.Nc))
+            phi_max = 2 * np.pi * (self.Nc + self.Nt) + self.delay
+            phi = np.linspace(phi_min, phi_max, 20 * (2 * self.Nt + self.Nc + self.delay / (2 * np.pi)))
             plot_array = np.zeros(len(phi))
             for i, phi_val in enumerate(phi):
                 plot_array[i] = self.list_of_functions[function_name](phi_val)
@@ -195,6 +202,7 @@ class plane_wave_field(plane_wave_parameters):
             plt.xlabel(r"$\phi$")
             plt.ylabel(function_name)
             plt.title(function_name)
+            plt.grid(True)
             plt.show()
             return
         else:
@@ -209,5 +217,91 @@ class plane_wave_field(plane_wave_parameters):
             plt.xlabel("Time / T")
             plt.ylabel(function_name + "[" + ", ".join(map(str, index)) + "]")
             plt.title(function_name + "[" + ", ".join(map(str, index)) + "]")
+            plt.grid(True)
             plt.show()
             return
+
+
+def plot_field_1D(field_list: list[plane_wave_field], function_name="A", index=(1,)):
+    field = field_list[0]
+    global_delay = max([field.delay for field in field_list])
+
+    if function_name in ["env", "d_env"]:
+        phi_min = -2 * np.pi * field.Nt
+        phi_max = 2 * np.pi * (field.Nc + field.Nt) + global_delay
+        phi = np.linspace(phi_min, phi_max, int(20 * (2 * field.Nt + field.Nc + global_delay / (2 * np.pi))))
+        plot_array = np.zeros(len(phi))
+        for i, phi_val in enumerate(phi):
+            plot_array[i] = field.list_of_functions[function_name](phi_val)
+        plt.plot(phi, plot_array)
+        plt.xlabel(r"$\phi$")
+        plt.ylabel(function_name)
+        plt.title(function_name)
+        plt.grid(True)
+        plt.show()
+        return
+    else:
+        t_min = -field.Nt * field.T
+        t_max = (field.Nc + field.Nt + global_delay / (2 * np.pi)) * field.T
+        t = np.linspace(t_min, t_max, int(20 * (2 * field.Nt + field.Nc + global_delay / (2 * np.pi))))
+        plot_array = np.zeros(len(t))
+        for i, t_val in enumerate(t):
+            x_val = np.array([au.c * t_val, 0.0, 0.0, 0.0])
+            plot_array[i] = field.list_of_functions[function_name](x_val)[*index]
+            for field in field_list[1:]:
+                plot_array[i] += field.list_of_functions[function_name](x_val)[*index]
+        plt.plot(t / field.T, plot_array)
+        plt.xlabel("Time / T")
+        plt.ylabel(function_name + "[" + ", ".join(map(str, index)) + "]")
+        plt.title(function_name + "[" + ", ".join(map(str, index)) + "]")
+        plt.grid(True)
+        plt.show()
+        return
+
+
+def animate_field_1D(field_list: list[plane_wave_field], function_name="A", index=(1,)):
+    field_initial = field_list[0]
+    global_delay = max([field_initial.delay for field in field_list])
+    if function_name in ["env", "d_env"]:
+        print("Not implemented")
+        return
+
+    z_min = -(field_initial.Nt + global_delay / (2 * np.pi)) * field_initial.wave_length
+    z_max = (field_initial.Nc + field_initial.Nt + global_delay / (2 * np.pi)) * field_initial.wave_length
+    z = np.linspace(z_min, z_max, int(20 * (2 * field_initial.Nt + field_initial.Nc + 2 * global_delay / (2 * np.pi))))
+    plot_array = np.zeros(len(z))
+
+    if function_name == "A":
+        y_max = sum([field.A_0 for field in field_list]) * 1.2
+    else:
+        y_max = sum([field.A_0 * field.omega / au.c for field in field_list]) * 1.2
+
+    fig, ax = plt.subplots()
+    (line,) = ax.plot([], [], lw=2)
+    ax.set_xlim(z[0], z[-1])
+    ax.set_ylim(-y_max, y_max)
+    ax.set_xlabel("z")
+    ax.set_ylabel(function_name + "[" + ", ".join(map(str, index)) + "]")
+    ax.set_title(function_name + "[" + ", ".join(map(str, index)) + "]")
+    text = ax.text(0.95, 0.9, "", transform=ax.transAxes, ha="right")
+
+    def init():
+        line.set_data([], [])
+        text.set_text("")
+        return line, text
+
+    def update(frame):
+        t = z[frame] / au.c
+        plot_array = np.zeros(len(z))
+        for i, z_val in enumerate(z):
+            x_val = np.array([au.c * t, 0.0, 0.0, z_val])
+            plot_array[i] = field_initial.list_of_functions[function_name](x_val)[*index]
+            for field in field_list[1:]:
+                plot_array[i] += field.list_of_functions[function_name](x_val)[*index]
+        line.set_data(z, plot_array)
+        text.set_text(f"t = {t/field_initial.T:.2f} [T]")
+        return line, text
+
+    ani = FuncAnimation(fig, update, frames=len(plot_array), init_func=init, blit=True, interval=50)
+    plt.show()
+    return ani
