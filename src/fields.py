@@ -5,6 +5,8 @@ import aux
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from aux import metric
+from scipy.integrate import quad
+from tqdm import tqdm
 
 
 class plane_wave_parameters:
@@ -266,8 +268,8 @@ def animate_field_1D(field_list: list[plane_wave_field], function_name="A", inde
         print("Not implemented")
         return
 
-    z_min = -(field_initial.Nt + global_delay / (2 * np.pi)) * field_initial.wave_length
     z_max = (field_initial.Nc + field_initial.Nt + global_delay / (2 * np.pi)) * field_initial.wave_length
+    z_min = -z_max
     z = np.linspace(z_min, z_max, int(20 * (2 * field_initial.Nt + field_initial.Nc + 2 * global_delay / (2 * np.pi))))
     plot_array = np.zeros(len(z))
 
@@ -278,7 +280,7 @@ def animate_field_1D(field_list: list[plane_wave_field], function_name="A", inde
 
     fig, ax = plt.subplots()
     (line,) = ax.plot([], [], lw=2)
-    ax.set_xlim(z[0], z[-1])
+    ax.set_xlim(z[0] / field_initial.wave_length, z[-1] / field_initial.wave_length)
     ax.set_ylim(-y_max, y_max)
     ax.set_xlabel("z")
     ax.set_ylabel(function_name + "[" + ", ".join(map(str, index)) + "]")
@@ -298,10 +300,76 @@ def animate_field_1D(field_list: list[plane_wave_field], function_name="A", inde
             plot_array[i] = field_initial.list_of_functions[function_name](x_val)[*index]
             for field in field_list[1:]:
                 plot_array[i] += field.list_of_functions[function_name](x_val)[*index]
-        line.set_data(z, plot_array)
+        line.set_data(z / field_initial.wave_length, plot_array)
         text.set_text(f"t = {t/field_initial.T:.2f} [T]")
         return line, text
 
     ani = FuncAnimation(fig, update, frames=len(plot_array), init_func=init, blit=True, interval=50)
     plt.show()
     return ani
+
+
+def _A2(phi, field_list, x):
+    A = np.zeros(4)
+    for field in field_list:
+        A += field.A(x + [phi, 0.0, 0.0, 0.0])
+    return -np.sum(A * metric * A)
+
+
+def averaged_A2(field_list: list[plane_wave_field], x: np.array):
+    field_initial = field_list[0]
+    wave_length = field_initial.wave_length
+
+    res, error = quad(lambda phi: _A2(phi, field_list, x), -0.5 * wave_length, 0.5 * wave_length)
+    res = res / wave_length
+    return res
+
+
+def plot_averaged_A2_heatmap(
+    field_list, plane="yz", t=0.0, z=0.0, x=0.0, y=0.0, x_range=(-10, 10), y_range=(-10, 10), N=100, cmap="viridis"
+):
+    """
+    Plot a heatmap of averaged_A2 in a selected 2D plane.
+
+    Parameters:
+        field_list : list of plane_wave_field objects
+        plane      : str, one of "xy", "xz", "yz"
+        t, x, y, z : fixed coordinates for the unused directions
+        x_range    : tuple (min, max) for first axis in plane
+        y_range    : tuple (min, max) for second axis in plane
+        N          : grid resolution (NxN)
+        cmap       : matplotlib colormap
+    """
+    initial_field = field_list[0]
+    wave_length = initial_field.wave_length
+    u = np.linspace(x_range[0], x_range[1], N)
+    v = np.linspace(y_range[0], y_range[1], N)
+    U, V = np.meshgrid(u, v)
+    A2 = np.zeros_like(U)
+
+    coord_map = {
+        "xy": lambda u, v: np.array([t * wave_length, u * wave_length, v * wave_length, z * wave_length]),
+        "xz": lambda u, v: np.array([t * wave_length, u * wave_length, y * wave_length, v * wave_length]),
+        "yz": lambda u, v: np.array([t * wave_length, x * wave_length, u * wave_length, v * wave_length]),
+    }
+
+    if plane not in coord_map:
+        raise ValueError(f"Invalid plane: {plane}. Choose from 'xy', 'xz', 'yz'.")
+
+    coord_func = coord_map[plane]
+
+    print(f"Computing averaged_A2 over the {plane.upper()} plane...")
+    for i in tqdm(range(N), desc="Rows"):
+        for j in range(N):
+            x_vec = coord_func(U[i, j], V[i, j])
+            A2[i, j] = averaged_A2(field_list, x_vec)
+
+    plt.figure()
+    plt.imshow(A2, origin="lower", extent=(*x_range, *y_range), aspect="auto", cmap=cmap)
+    plt.colorbar(label=r"$\langle A^2 \rangle$")
+    plt.xlabel(plane[0])
+    plt.ylabel(plane[1])
+    plt.title(rf"Averaged $A^2$ in {plane.upper()}-plane at fixed t={t}, z={z}")
+    plt.grid(False)
+    plt.tight_layout()
+    plt.show()

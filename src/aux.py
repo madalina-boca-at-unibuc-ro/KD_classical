@@ -48,7 +48,7 @@ list_of_coordinates = {
     "y": 2,
     "z": 3,
     "E": 4,
-    "px": 5,
-    "py": 6,
-    "pz": 7,
+    "p_x": 5,
+    "p_y": 6,
+    "p_z": 7,
 }
