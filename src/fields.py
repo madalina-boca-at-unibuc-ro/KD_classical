@@ -1,3 +1,23 @@
+"""
+Electromagnetic field module for particle dynamics simulations.
+
+This module provides classes and functions for defining and computing electromagnetic
+fields, particularly plane waves, and their effects on charged particles.
+
+Key components:
+- plane_wave_parameters: Base class for field parameters
+- plane_wave_field: Electromagnetic plane wave implementation
+- F_exact: Exact Faraday tensor calculation
+- F_num: Numerical Faraday tensor using finite differences
+- dressed_mass: Ponderomotive mass calculation
+- gradient_dressed_mass: Gradient of ponderomotive mass
+
+Physics:
+- Plane wave fields: E = -∂A/∂t, B = ∇×A
+- Faraday tensor: F^μν = ∂^μ A^ν - ∂^ν A^μ
+- Ponderomotive force: F_p = -∇⟨A²⟩/(2m)
+"""
+
 import numpy as np
 from pandas.core.base import ensure_wrapped_if_datetimelike
 from units import au
@@ -5,7 +25,7 @@ import aux
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from aux import metric
-from scipy.integrate import quad
+from scipy.integrate import quad, quad_vec
 from tqdm import tqdm
 
 
@@ -28,7 +48,7 @@ class plane_wave_parameters:
         self.omega = omega
         self.tau = tau * 2 * np.pi
         self.T = 2 * np.pi / omega
-        self.Nt = Nt if Nt > 0 else int(tau * 5)
+        self.Nt = Nt if Nt > 0 else int(tau * 6)
         self.Nc = Nc
         self.wave_length = au.c * self.T
         self.theta_n = theta_n * np.pi
@@ -44,6 +64,7 @@ class plane_wave_parameters:
         self.xi = xi
         self.A_0 = self.xi * au.m_0 * au.c / au.e_0
         self.f_matrix_structure = np.outer(self.k, self.epsilon) - np.outer(self.epsilon, self.k)
+        self.d_matrix_structure = np.outer(self.k, self.epsilon)
         # replace tau by tau**2
         self.tau = self.tau**2
         self.delay = delay * 2 * np.pi
@@ -104,13 +125,30 @@ class plane_wave_field(plane_wave_parameters):
         return f"{super().__str__()}"
 
     def env(self, phi):
-        # Handle scalar input
-        # tau is replaced by tau**2
+        """
+        Compute the field envelope function.
+
+        The envelope describes the temporal shape of the electromagnetic pulse:
+        - Gaussian rise for t < 0
+        - Constant amplitude for 0 ≤ t < 2πNc
+        - Gaussian fall for t ≥ 2πNc
+
+        Parameters:
+            phi : float, phase variable (ωt - k·r)
+
+        Returns:
+            float : envelope value between 0 and 1
+        """
+        # Apply time delay
         phi = phi - self.delay
+
+        # Gaussian rise (t < 0)
         if phi < 0:
             return np.exp(-(phi**2) / self.tau)
+        # Constant amplitude (0 ≤ t < 2πNc)
         elif phi < 2 * np.pi * self.Nc:
             return 1.0
+        # Gaussian fall (t ≥ 2πNc)
         else:
             return np.exp(-((phi - 2 * np.pi * self.Nc) ** 2) / self.tau)
 
@@ -128,20 +166,37 @@ class plane_wave_field(plane_wave_parameters):
             return -2 * phi_ret / self.tau * np.exp(-(phi_ret**2) / self.tau)
 
     def A(self, x):
+        """
+        Compute the 4-vector potential A^μ at spacetime point x.
+
+        The vector potential is given by:
+        A^μ = A₀ env(φ) Re(ε^μ exp(iφ))
+        where φ = k·x is the phase and ε^μ is the polarization vector.
+
+        Parameters:
+            x : numpy array [t, x, y, z], 4-vector spacetime coordinates
+
+        Returns:
+            numpy array [A₀, A₁, A₂, A₃] : 4-vector potential components
+        """
+        # Compute phase: φ = k·x = ωt - k·r
         phi = np.dot(self.k, x * aux.metric)
-        env_val = self.env(phi)
-        exp_val = np.exp(1.0j * phi)
+
+        # Compute envelope and exponential factors
+        env_val = self.env(phi)  # temporal envelope
+        exp_val = np.exp(1.0j * phi)  # phase factor
+
+        # Vector potential: A^μ = A₀ env(φ) Re(ε^μ exp(iφ))
         return self.A_0 * env_val * np.real(self.epsilon * exp_val)
 
-    def F_exact(self, x):
+    def d_A(self, x):
         """
-        Computes the Faraday tensor F_{mu nu} at point x using the exact formula.
-
+        Computes the derivative partial^mu A^nu at point x.
         Parameters:
             x  : 4-vector (numpy array with shape (4,))
 
         Returns:
-            F : 4x4 antisymmetric matrix (numpy array)
+            d_A_dphi : 4x4 matrix (numpy array)
         """
         phi = np.dot(self.k, x * aux.metric)
         env_val = self.env(phi)
@@ -152,6 +207,36 @@ class plane_wave_field(plane_wave_parameters):
         complex_factor = (d_env_val + 1.0j * env_val) * exp_val
 
         # Compute the antisymmetric tensor directly
+        d_mu_A_nu = self.A_0 * np.real(complex_factor * self.d_matrix_structure)
+
+        return d_mu_A_nu
+
+    def F_exact(self, x):
+        """
+        Compute the exact Faraday tensor F^μν at spacetime point x.
+
+        The Faraday tensor is computed using the exact analytical formula:
+        F^μν = A₀ (∂φ env + i env) exp(iφ) (k^μ ε^ν - ε^μ k^ν)
+
+        This gives the electromagnetic field components:
+        E = -∂A/∂t, B = ∇×A
+
+        Parameters:
+            x : numpy array [t, x, y, z], 4-vector spacetime coordinates
+
+        Returns:
+            numpy array (4,4) : antisymmetric Faraday tensor F^μν
+        """
+        # Compute phase and field factors
+        phi = np.dot(self.k, x * aux.metric)  # phase: φ = k·x
+        env_val = self.env(phi)  # envelope
+        d_env_val = self.d_env_dphi(phi)  # envelope derivative
+
+        # Precompute complex factor for efficiency
+        exp_val = np.exp(1.0j * phi)  # phase factor
+        complex_factor = (d_env_val + 1.0j * env_val) * exp_val
+
+        # Faraday tensor: F^μν = A₀ (∂φ env + i env) exp(iφ) (k^μ ε^ν - ε^μ k^ν)
         F = self.A_0 * np.real(complex_factor * self.f_matrix_structure)
 
         return F
@@ -316,13 +401,46 @@ def _A2(phi, field_list, x):
     return -np.sum(A * metric * A)
 
 
+def _d_A_dot_A(phi, field_list, x):
+    A = np.zeros(4)
+    for field in field_list:
+        A += field.A(x + [phi, 0.0, 0.0, 0.0])
+    d_A = np.zeros((4, 4))
+    for field in field_list:
+        d_A += field.d_A(x + [phi, 0.0, 0.0, 0.0])
+    return -np.dot(d_A, A * metric)
+
+
 def averaged_A2(field_list: list[plane_wave_field], x: np.array):
     field_initial = field_list[0]
     wave_length = field_initial.wave_length
 
     res, error = quad(lambda phi: _A2(phi, field_list, x), -0.5 * wave_length, 0.5 * wave_length)
-    res = res / wave_length
+    res = res / wave_length * au.e_0**2 / (au.c**2 * au.m_0**2)
     return res
+
+
+def dressed_mass(field_list: list[plane_wave_field], x: np.array):
+    field_initial = field_list[0]
+    wave_length = field_initial.wave_length
+
+    res, error = quad(lambda phi: _A2(phi, field_list, x), -0.5 * wave_length, 0.5 * wave_length)
+    res = res / wave_length * au.e_0**2 / (au.c**2 * au.m_0**2)
+    res = au.m_0 * np.sqrt(1.0 + res)
+    return res
+
+
+def gradient_averaged_A2(field_list: list[plane_wave_field], x: np.array):
+    field_initial = field_list[0]
+    wave_length = field_initial.wave_length
+
+    res, error = quad_vec(lambda phi: _d_A_dot_A(phi, field_list, x), -0.5 * wave_length, 0.5 * wave_length)
+    res = 2.0 * res / wave_length * au.e_0**2 / (au.c**2 * au.m_0**2)
+    return res
+
+
+def gradient_dressed_mass(field_list: list[plane_wave_field], x: np.array):
+    return gradient_averaged_A2(field_list, x) * au.m_0**2 / (2.0 * dressed_mass(field_list, x))
 
 
 def plot_averaged_A2_heatmap(
